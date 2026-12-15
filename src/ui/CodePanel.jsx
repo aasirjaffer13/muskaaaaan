@@ -1,108 +1,95 @@
 import { useEffect, useMemo, useRef } from 'react'
 import { subscribe } from '../timeline.js'
-import languageData from '../data/languageData.json'
 import { CODE_TYPING_DURATION, CODE_VISIBLE_LINES } from '../config.js'
 
-// --- file contents ---------------------------------------------------------
-function buildJsonLines() {
-  const out = ['[']
-  for (const e of languageData) {
-    out.push(`{ "lang": "${e.lang}", "text": "${e.text}" },`)
-  }
-  out[out.length - 1] = out[out.length - 1].replace(/,$/, '')
-  out.push(']')
-  out.push('')
-  out.push('// 117 languages → 22,186 words')
-  return out
-}
+// The editor shows the REAL project files: Vite's `?raw` import inlines the
+// exact source at build time, so the panel can never drift from the code.
+import jsonRaw from '../data/languageData.json?raw'
+import petalRaw from '../three/petalCoordinates.js?raw'
+import shaderRaw from '../three/wordShaders.js?raw'
 
-const PETAL_LINES = [
-  '// petalCoordinates.js — phyllotaxis rose builder',
-  "import { GOLDEN_ANGLE, PETALS, PETAL_COLS, PETAL_ROWS } from './config.js'",
-  '',
-  '// each petal is spun by the golden angle (137.507°)',
-  'export function petalFrame(i) {',
-  '  const t = i / (PETALS - 1)',
-  '  return {',
-  '    theta: i * GOLDEN_ANGLE,',
-  '    scale: 0.5 + 0.5 * Math.pow(t, 0.65),',
-  '  }',
-  '}',
-  '',
-  '// u: base → tip   v: centre → edge   open: bud → bloom',
-  'export function petalPoint(frame, u, v, open) {',
-  '  const rClosed = 0.05 + 0.26 * Math.sin(Math.PI * u * 0.95)',
-  '  const rOpen   = 0.14 + 1.32 * u * frame.scale',
-  '  const r = lerp(rClosed, rOpen, open)',
-  '  const a = frame.theta + v * (0.30 + 0.62 * u)',
-  '  return [Math.cos(a) * r, height(u, open), Math.sin(a) * r]',
-  '}',
-  '',
-  '// 75 petals × 8 × 32 words = 19,200 sprites on the bloom',
-  'export const WORDS_ON_PETALS = PETALS * PETAL_COLS * PETAL_ROWS',
-]
+const splitLines = (src) => src.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n')
 
-const SHADER_LINES = [
-  '// wordShaders.js — glitch + rgb shift for all 22,186 words',
-  'const fragmentShader = /* glsl */ `',
-  '  uniform sampler2D uAtlas;',
-  '  uniform float uGlitch;',
-  '  uniform float uRGB;',
-  '',
-  '  void main() {',
-  '    vec2 uv = vUv;',
-  '',
-  '    // pixel-block tearing during phase transitions',
-  '    float band = floor(uv.y * 26.0) + floor(uTime * 24.0) * 7.0;',
-  '    float h = hash(band + vSeed * 31.0);',
-  '    if (h < uGlitch * 0.55) uv.x += (h - 0.5) * 0.35 * uGlitch;',
-  '',
-  '    // rgb channel split',
-  '    float shift = uRGB * uGlitch;',
-  '    float cr = texture2D(uAtlas, uv + vec2(shift, 0.0)).a;',
-  '    float cg = texture2D(uAtlas, uv).a;',
-  '    float cb = texture2D(uAtlas, uv - vec2(shift, 0.0)).a;',
-  '',
-  '    gl_FragColor = vec4(vColor * vec3(cr, cg, cb), max(cr, cg, cb));',
-  '  }',
-  '`',
-]
+// languageData.json — the real file, plus two footer comment lines
+const JSON_LINES = (() => {
+  const lines = splitLines(jsonRaw)
+  lines.push('')
+  lines.push('// 117 languages → 22,186 words')
+  return lines
+})()
+
+const PETAL_LINES = splitLines(petalRaw)
+const SHADER_LINES = splitLines(shaderRaw)
 
 const TABS = [
-  { id: 'json', label: 'languageData.json', lang: 'JSON', lines: null },
+  { id: 'json', label: 'languageData.json', lang: 'JSON', lines: JSON_LINES },
   { id: 'petal', label: 'petalCoordinates.js', lang: 'JS', lines: PETAL_LINES },
   { id: 'shader', label: 'wordShaders.js', lang: 'GLSL', lines: SHADER_LINES },
 ]
+
+// typing speed in lines / second (the JSON tab finishes in CODE_TYPING_DURATION)
+const LINES_PER_SEC = JSON_LINES.length / CODE_TYPING_DURATION
 
 // --- syntax highlighting ---------------------------------------------------
 const escapeHtml = (s) =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
+const span = (cls, text) => `<span class="tok-${cls}">${escapeHtml(text)}</span>`
+
+const JSON_TOKEN =
+  /("(?:[^"\\]|\\.)*")(?=\s*:)|("(?:[^"\\]|\\.)*")|(-?\d+(?:\.\d+)?)|([{}[\],:])/g
+
+const CODE_TOKEN =
+  /(\/\/.*$)|(\/\*.*?\*\/)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`[^`]*`)|(\b(?:const|let|var|function|return|export|import|from|for|if|else|new|of|in|uniform|attribute|varying|void|float|vec2|vec3|vec4|mat2|mat3|mat4|sampler2D|texture2D|precision|highp|mediump|lowp|bool|int|discard|break|continue|true|false|null)\b)|(\b\d+(?:\.\d+)?\b)|([A-Za-z_$][\w$]*(?=\())|([{}()[\];,.])/g
+
 function highlight(line, lang) {
-  const esc = escapeHtml(line)
+  if (!line) return ''
+  const trimmed = line.trimStart()
+  if (trimmed.startsWith('//')) return span('com', line)
   if (lang === 'JSON') {
-    return esc.replace(/("(?:[^"\\]|\\.)*")/g, '<span class="tok-str">$1</span>')
+    let out = ''
+    let last = 0
+    let m
+    JSON_TOKEN.lastIndex = 0
+    while ((m = JSON_TOKEN.exec(line))) {
+      out += escapeHtml(line.slice(last, m.index))
+      if (m[1]) out += span('key', m[1])
+      else if (m[2]) out += span('str', m[2])
+      else if (m[3]) out += span('num', m[3])
+      else out += span('punc', m[4])
+      last = m.index + m[0].length
+    }
+    out += escapeHtml(line.slice(last))
+    return out
   }
-  if (/^\s*\/\//.test(line)) return `<span class="tok-com">${esc}</span>`
-  return esc
-    .replace(/("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')/g, '<span class="tok-str">$1</span>')
-    .replace(
-      /\b(const|let|var|function|return|export|import|from|for|if|else|uniform|attribute|varying|void|float|vec2|vec3|vec4|texture2D|precision|highp)\b/g,
-      '<span class="tok-kw">$1</span>'
-    )
-    .replace(/(\/\/.*)$/g, '<span class="tok-com">$1</span>')
+  let out = ''
+  let last = 0
+  let m
+  CODE_TOKEN.lastIndex = 0
+  while ((m = CODE_TOKEN.exec(line))) {
+    out += escapeHtml(line.slice(last, m.index))
+    if (m[1] || m[2]) out += span('com', m[1] || m[2])
+    else if (m[3]) out += span('str', m[3])
+    else if (m[4]) out += span('kw', m[4])
+    else if (m[5]) out += span('num', m[5])
+    else if (m[6]) out += span('fn', m[6])
+    else out += span('punc', m[7])
+    last = m.index + m[0].length
+  }
+  out += escapeHtml(line.slice(last))
+  return out
 }
 
 // --- caret maths -----------------------------------------------------------
 function caretAt(t, lines) {
-  const p = Math.min(t / CODE_TYPING_DURATION, 1)
-  const f = Math.min(1 + p * (lines.length - 1), lines.length - 0.0001)
-  const current = Math.min(Math.floor(f), lines.length - 1)
+  const f = 1 + t * LINES_PER_SEC
+  if (f >= lines.length) {
+    return { current: lines.length - 1, chars: lines[lines.length - 1].length }
+  }
+  const current = Math.floor(f)
   const frac = f - current
-  const chars =
-    current === lines.length - 1
-      ? lines[current].length
-      : Math.floor(frac * lines[current].length)
+  const len = lines[current].length
+  const chars = len === 0 ? 0 : Math.min(len, Math.floor(frac * len))
   return { current, chars }
 }
 
@@ -115,8 +102,7 @@ export default function CodePanel() {
   const activeTab = useRef(0)
   const lastRender = useRef({ current: -1, chars: -1, tab: -1 })
 
-  const jsonLines = useMemo(buildJsonLines, [])
-  const files = useMemo(() => [jsonLines, PETAL_LINES, SHADER_LINES], [jsonLines])
+  const files = useMemo(() => [JSON_LINES, PETAL_LINES, SHADER_LINES], [])
 
   const render = (lines, current, chars, lang) => {
     const body = bodyRef.current
@@ -128,7 +114,10 @@ export default function CodePanel() {
       const isCur = i === current
       let content
       if (isCur) {
-        content = highlight(raw.slice(0, chars), lang) + '<span class="cursor"></span>'
+        content =
+          highlight(raw.slice(0, chars), lang) +
+          '<span class="cursor"></span>' +
+          highlight(raw.slice(chars), lang)
       } else {
         content = highlight(raw, lang)
       }
@@ -155,10 +144,7 @@ export default function CodePanel() {
           last.tab = tab
         }
         if (lnRef.current) {
-          lnRef.current.textContent = `Ln ${current + 1}, Col ${Math.min(
-            chars + 1,
-            lines[current].length + 1
-          )}`
+          lnRef.current.textContent = `Ln ${current + 1}, Col ${chars + 1}`
         }
         if (langRef.current) langRef.current.textContent = lang
       }),
@@ -166,6 +152,8 @@ export default function CodePanel() {
   )
 
   const selectTab = (i) => {
+    // tabs are read-only while recording so nothing can interrupt playback
+    if (document.documentElement.classList.contains('is-record')) return
     activeTab.current = i
     lastRender.current.tab = -1 // force the next frame to repaint
     tabRefs.current.forEach((el, j) => el && el.classList.toggle('active', i === j))
@@ -173,26 +161,35 @@ export default function CodePanel() {
 
   return (
     <div className="code-panel">
-      <div className="tabs">
+      <div className="tabs" role="tablist">
         {TABS.map((tab, i) => (
           <button
             key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={i === 0}
             className={`tab${i === 0 ? ' active' : ''}`}
             ref={(el) => {
               tabRefs.current[i] = el
             }}
             onClick={() => selectTab(i)}
           >
+            <i className="tab-icon" />
             {tab.label}
           </button>
         ))}
       </div>
       <div className="code-body" ref={bodyRef} />
       <div className="status-bar">
-        <span className="status-dot" />
-        <span>live</span>
+        <span className="status-live">
+          <span className="status-dot" />
+          live
+        </span>
+        <span className="status-sep">·</span>
         <span ref={langRef}>JSON</span>
+        <span className="status-sep">·</span>
         <span>UTF-8</span>
+        <span className="status-sep">·</span>
         <span ref={lnRef}>Ln 1, Col 1</span>
       </div>
     </div>

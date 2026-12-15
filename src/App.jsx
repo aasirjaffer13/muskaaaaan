@@ -7,25 +7,35 @@ import ProgressBar from './ui/ProgressBar.jsx'
 import Caption from './ui/Caption.jsx'
 import CodePanel from './ui/CodePanel.jsx'
 import QuoteOverlay from './ui/QuoteOverlay.jsx'
-import { subscribe, resetClock, getTime, getState } from './timeline.js'
+import { subscribe, resetClock } from './timeline.js'
 
 export default function App() {
   const [record, setRecord] = useState(
     () => new URLSearchParams(window.location.search).get('record') === '1'
   )
 
-  // record mode: restart from 0s, hide the cursor, hide the button
+  // record mode: restart from 0s, hide the cursor, hide the controls
   useEffect(() => {
     document.documentElement.classList.toggle('is-record', record)
-    if (record) resetClock()
+    if (record) {
+      resetClock()
+      const block = (e) => e.preventDefault()
+      window.addEventListener('contextmenu', block)
+      return () => window.removeEventListener('contextmenu', block)
+    }
   }, [record])
 
-  // global fade-out overlay, driven by the same clock as everything else
+  // global fade-out overlay + film grain, driven by the same clock as the scene
   useEffect(
     () =>
-      subscribe(() => {
-        const el = document.getElementById('fade-layer')
-        if (el) el.style.opacity = String(getState(getTime()).uFade)
+      subscribe((t, s) => {
+        const fadeEl = document.getElementById('fade-layer')
+        if (fadeEl) fadeEl.style.opacity = String(s.uFade)
+        const grainEl = document.getElementById('grain-layer')
+        if (grainEl) {
+          const fr = Math.floor(t * 24)
+          grainEl.style.backgroundPosition = `${(fr * 37) % 256}px ${(fr * 91) % 256}px`
+        }
       }),
     []
   )
@@ -58,13 +68,15 @@ export default function App() {
 
         <div className="stage">
           <Canvas
+            flat
             dpr={[1, 2]}
             gl={{ antialias: true, alpha: false, powerPreference: 'high-performance' }}
-            camera={{ fov: 42, near: 0.05, far: 120, position: [0, 0.55, 5.6] }}
+            camera={{ fov: 42, near: 0.05, far: 120, position: [0, 0.74, 4.25] }}
             onCreated={() => resetClock()}
           >
             <Scene />
           </Canvas>
+          <div id="grain-layer" className="grain" />
           <StatsOverlay />
           <QuoteOverlay />
         </div>
@@ -85,7 +97,14 @@ export default function App() {
           >
             <span className="rec-dot" /> Record mode
           </button>
-          <div className="hint">24s · 9:16 · Esc exits record mode</div>
+          <button
+            className="restart-btn"
+            onClick={() => resetClock()}
+            title="Restart the 24s film from 00:00"
+          >
+            ↻ Restart
+          </button>
+          <div className="hint">24s · 9:16</div>
         </div>
       )}
     </div>

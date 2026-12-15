@@ -1,9 +1,9 @@
 // ---------------------------------------------------------------------------
 // Scene.jsx — the Three.js stage: camera rig, the flower mesh, the climax
-// words and the post-processing (bloom) stack. Everything is driven by the
-// shared master timeline.
+// typography and the post-processing (bloom + vignette) stack. Everything is
+// driven by the shared master timeline; nothing here uses React state.
 // ---------------------------------------------------------------------------
-import { useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { useFrame, useThree } from '@react-three/fiber'
 import { EffectComposer, Bloom, Vignette } from '@react-three/postprocessing'
 import * as THREE from 'three'
@@ -12,8 +12,13 @@ import { CAMERA_KEYS, CAMERA_FOV } from '../config.js'
 import { getTime, getState } from '../timeline.js'
 import { createTextAtlas } from './textAtlas.js'
 import { createWordMaterial, updateWordMaterial } from './wordShaders.js'
-import { buildFlowerGeometry, buildClimaxGeometry, buildLanguageOrder } from './wordField.js'
+import { buildFlowerGeometry, buildClimaxGeometry } from './wordField.js'
 import languageData from '../data/languageData.json'
+
+const VIEW =
+  typeof window !== 'undefined'
+    ? new URLSearchParams(window.location.search).get('view')
+    : null
 
 // non-uniform Catmull-Rom sampling of the camera keyframes
 function sampleCamera(t) {
@@ -69,6 +74,25 @@ export default function Scene() {
   const material = useMemo(() => createWordMaterial(atlas), [atlas])
   const climaxMaterial = useMemo(() => createWordMaterial(atlas), [atlas])
 
+  // once the display webfont is ready, re-render the atlas with it
+  useEffect(() => {
+    let alive = true
+    if (typeof document === 'undefined' || !document.fonts) return
+    const loads = [
+      document.fonts.load('600 64px "Cormorant Garamond"'),
+      document.fonts.load('600 64px "Playfair Display"'),
+    ]
+    Promise.allSettled(loads)
+      .then(() => document.fonts.ready)
+      .then(() => {
+        if (alive) atlas.userData.redraw?.()
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [atlas])
+
   const climaxRef = useRef()
   const target = useMemo(() => new THREE.Vector3(0, 0.1, 0), [])
 
@@ -76,11 +100,23 @@ export default function Scene() {
     const t = getTime()
     const s = getState(t)
 
-    // --- camera ------------------------------------------------------------
+    // --- camera: keyframed orbit + a barely-there handheld drift -----------
     const cam = sampleCamera(t)
-    const drift = Math.sin(t * 0.7) * 0.05
-    camera.position.set(cam.pos[0] + drift, cam.pos[1] + Math.cos(t * 0.55) * 0.04, cam.pos[2])
+    const driftX = Math.sin(t * 0.62) * 0.035
+    const driftY = Math.cos(t * 0.5) * 0.028
+    camera.position.set(cam.pos[0] + driftX, cam.pos[1] + driftY, cam.pos[2])
     target.set(cam.target[0], cam.target[1], cam.target[2])
+    // inspection helper: ?view=top | side | high overrides the camera path
+    if (VIEW === 'top') {
+      camera.position.set(0.01, 5.2, 0.8)
+      target.set(0, 0.4, 0)
+    } else if (VIEW === 'side') {
+      camera.position.set(0, 0.72, 4.5)
+      target.set(0, 0.4, 0)
+    } else if (VIEW === 'high') {
+      camera.position.set(0.6, 2.6, 3.4)
+      target.set(0, 0.4, 0)
+    }
     camera.lookAt(target)
     if (camera.fov !== CAMERA_FOV) {
       camera.fov = CAMERA_FOV
@@ -91,15 +127,15 @@ export default function Scene() {
     updateWordMaterial(material, s)
     updateWordMaterial(climaxMaterial, s)
 
-    // --- climax words ride in front of the camera --------------------------
+    // --- climax phrases ride 1.95 units in front of the lens ---------------
     if (climaxRef.current) {
       const m = climaxRef.current
       m.position.copy(camera.position)
       m.quaternion.copy(camera.quaternion)
-      // push the disc forward along the view direction, in front of the bloom
       m.translateZ(-1.95)
-      m.visible = s.uClimax > 0.001 && s.uClimax < 0.999
       m.position.y += 0.05
+      m.rotateZ(Math.sin(t * 0.55) * 0.006)
+      m.visible = s.uClimax > 0.001 && s.uClimax < 0.999 && s.t < 16.1
     }
   })
 
@@ -109,16 +145,21 @@ export default function Scene() {
 
       <mesh geometry={flower.geometry} material={material} frustumCulled={false} />
 
-      <mesh ref={climaxRef} geometry={climax.geometry} material={climaxMaterial} frustumCulled={false} />
+      <mesh
+        ref={climaxRef}
+        geometry={climax.geometry}
+        material={climaxMaterial}
+        frustumCulled={false}
+      />
 
       <EffectComposer multisampling={0}>
         <Bloom
-          intensity={0.55}
-          luminanceThreshold={0.32}
-          luminanceSmoothing={0.28}
+          intensity={0.42}
+          luminanceThreshold={0.72}
+          luminanceSmoothing={0.22}
           mipmapBlur
         />
-        <Vignette eskil={false} offset={0.28} darkness={0.72} />
+        <Vignette eskil={false} offset={0.34} darkness={0.6} />
       </EffectComposer>
     </>
   )
