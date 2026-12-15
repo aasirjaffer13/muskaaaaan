@@ -28,3 +28,6 @@ yarn-error.log*
 1000009770.jpg
 1000009772.jpg
 1000009774.jpg
+
+.vercel
+.env*
